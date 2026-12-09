@@ -15,6 +15,9 @@
 // =================================== ГЛОБАЛЬНЫЕ КОНСТАНТЫ И НАСТРОЙКИ ===================================
 
 const SPREADSHEET = SpreadsheetApp.getActiveSpreadsheet();
+const SOURCE_SPREADSHEET_ID = CENTER_CONFIG.SOURCE_SPREADSHEET_ID;
+const SCHEDULE_FILE_ID = CENTER_CONFIG.SCHEDULE_FILE_ID;
+
 const USER_PROPERTIES = PropertiesService.getUserProperties();
 
 const ACCESS_MAX_TOKEN = PropertiesService.getScriptProperties().getProperty('ACCESS_MAX_TOKEN');
@@ -466,7 +469,7 @@ function copyScheduleSheetWithDateRange() {
   const maxDate = new Date(Math.max(...dates));
 
   // Форматирование дат
-  const formatDate = (d) => Utilities.formatDate(d, Session.getScriptTimeZone(), "dd.MM.yy");
+  const formatDate = (d) => formatDateSafe_(d, "dd.MM.yy");
   const newSheetName = `${formatDate(minDate)}-${formatDate(maxDate)}`;
 
   // Проверка, существует ли уже лист с таким именем
@@ -921,6 +924,16 @@ function toDateAny_(v) {
   return null;
 }
 
+function formatDateSafe_(d, pattern) {
+  pattern = pattern || 'dd.MM.yy';
+  if (!(d instanceof Date) || isNaN(d.getTime())) {
+    Logger.log('formatDateSafe_: получено не Date: %s (%s)',
+      d, Object.prototype.toString.call(d));
+    return '';
+  }
+  return Utilities.formatDate(d, Session.getScriptTimeZone(), pattern);
+}
+
 function startOfDayMs_(d) {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }
@@ -980,7 +993,7 @@ function showMenuRaspisanie(savedCellAddress) {
           const rawDate = findClassDate(rightCellAddress, activeSheet);
           const dateObj = toDateAny_(rawDate);
           const currentDateStr = dateObj
-            ? Utilities.formatDate(dateObj, SPREADSHEET.getSpreadsheetTimeZone(), 'dd.MM.yyyy')
+            ? formatDateSafe_(dateObj, 'dd.MM.yyyy')
             : String(rawDate ?? '').trim();
           const classTime = findClassTime(rightCellAddress, activeSheet);
           const childName = activeSheet.getRange(rightCellAddress).getValue();
@@ -1001,7 +1014,7 @@ function showMenuRaspisanie(savedCellAddress) {
           const rawDate = findClassDate(rightCellAddress, activeSheet);
           const dateObj = toDateAny_(rawDate);
           const currentDateStr = dateObj
-            ? Utilities.formatDate(dateObj, SPREADSHEET.getSpreadsheetTimeZone(), 'dd.MM.yyyy')
+            ? formatDateSafe_(dateObj, 'dd.MM.yyyy')
             : String(rawDate ?? '').trim();
           const pedagogues = getPedagoguesByDate(savedCellAddress, activeSheet);
           const messageAll = `Хочу уведомить, что занятий ${currentDateStr} не будет.`;
@@ -1159,7 +1172,7 @@ function handleChildAction(action, savedCellAddress, activeSheet) {
       }));
 
       const sessionTypeValue = sessionType(savedCellAddress, activeSheet);
-      currentDate = Utilities.formatDate(findClassDate(savedCellAddress, activeSheet), SPREADSHEET.getSpreadsheetTimeZone(), "dd.MM.yy");
+      currentDate = formatDateSafe_(findClassDate(savedCellAddress, activeSheet), "dd.MM.yy");
       classTime = findClassTime(savedCellAddress, activeSheet);
       
       if (sessionTypeValue !== 'НПД') {
@@ -1446,7 +1459,7 @@ function addGoogleCalendarEvent(savedCellAddress, activeSheet) {
   if (event) {
     // Добавляем поп-ап напоминание (всплывающее) за 1 день (24 часа * 60 минут = 1440 минут)
     event.addPopupReminder(24 * 60); // 1440 минут = 24 часа
-      getUI().alert('Успех', `Событие добавлено в календарь:\nДата: ${Utilities.formatDate(dateObj, Session.getScriptTimeZone(), 'dd.MM.yyyy')}\nВремя: ${classTime}\nМесто: ${location}\nКлиент: ${childName}\nУслуга: ${service}`, getUI().ButtonSet.OK);
+      getUI().alert('Успех', `Событие добавлено в календарь:\nДата: ${formatDateSafe_(dateObj, 'dd.MM.yyyy')}\nВремя: ${classTime}\nМесто: ${location}\nКлиент: ${childName}\nУслуга: ${service}`, getUI().ButtonSet.OK);
     } else {
       getUI().alert('Ошибка', 'Не удалось создать событие.', getUI().ButtonSet.OK);
     }
@@ -1488,6 +1501,7 @@ function processAllDaysInSchedule() {
   let blocksFound = 0;
   let lessonsWithCost = 0;   // занятия с ненулевой стоимостью
   let weeklyRevenue = 0;     // выручка за неделю
+  let weeklySalary = 0;   // ЗП за неделю
 
   // Прогреваем кэш базы детей ОДИН раз на всю неделю
   const childrenSet = getChildrenNameSet_();
@@ -1506,7 +1520,7 @@ function processAllDaysInSchedule() {
       const rawDateStr = String(rawDateValue ?? '').trim();
       if (!rawDateStr) continue;
 
-      const dateObj = normalizeDate_(rawDateValue);
+      const dateObj = toDateAny_(rawDateValue);
       if (!dateObj) {
         warnings.push({
           dateStr: '(дата не распознана)',
@@ -1516,7 +1530,7 @@ function processAllDaysInSchedule() {
         continue;
       }
 
-      const dateStr = Utilities.formatDate(dateObj, SPREADSHEET.getSpreadsheetTimeZone(), 'dd.MM.yyyy');
+      const dateStr = formatDateSafe_(dateObj, 'dd.MM.yyyy');
 
       const timeHeaderRow = findTimeHeaderRow_(allData, r, c);
       if (timeHeaderRow === -1) {
@@ -1639,7 +1653,9 @@ function processAllDaysInSchedule() {
   if (lessonsWithoutCost > 0) {
     message += `Без стоимости (0 руб.): ${lessonsWithoutCost}\n`;
   }
-  message += `Выручка за неделю: ${formatNumber(weeklyRevenue)}\n`;
+  message += `Стоимость оказанных услуг: ${formatNumber(weeklyRevenue)}\n`;
+  message += `ЗП сотрудникам: ${formatNumber(weeklySalary)}\n`;
+  message += `Выручка (услуги − ЗП): ${formatNumber(weeklyRevenue - weeklySalary)}\n`;
 
   if (allDataToInsert.length > 0) {
     message += `(строк в листе "Посещения": ${allDataToInsert.length})\n`;
@@ -1696,18 +1712,6 @@ function safeCellStr_(allData, r, c) {
 }
 
 /**
- * Нормализует дату из ячейки:
- * - Date -> Date
- * - "dd.MM.yyyy" / "dd.MM.yy" -> Date
- * - иначе -> null
- */
-function normalizeDate_(value) {
-  return toDateAny_(value);
-}
-
-
-
-/**
  * Обрабатывает действия, выбранные для педагога (расширенная версия).
  * @param {string} action - Номер выбранного действия.
  * @param {string} savedCellAddress - Адрес ячейки с именем педагога.
@@ -1721,7 +1725,7 @@ function handlePedagogueAction(action, savedCellAddress, activeSheet) {
   const rawDate = findClassDate(rightCellAddress, activeSheet);
   const dateObj = toDateAny_(rawDate);
   const currentDateStr = dateObj
-    ? Utilities.formatDate(dateObj, SPREADSHEET.getSpreadsheetTimeZone(), 'dd.MM.yyyy')
+    ? formatDateSafe_(dateObj, 'dd.MM.yyyy')
     : String(rawDate ?? '').trim(); // fallback, если дата не распознана
 
   switch (action) {
@@ -1799,7 +1803,7 @@ function addAttendance(savedCellAddress, flagMessage, inputDate, activeSheet, mo
     return { success: false, reason: 'Дата занятия не распознана' };
   }
 
-  const formattedDate = Utilities.formatDate(classDate, SPREADSHEET.getSpreadsheetTimeZone(), "dd.MM.yy");
+  const formattedDate = formatDateSafe_(classDate, "dd.MM.yy");
   const dayOfWeek = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'][classDate.getDay()];
 
   const pedagoguesInfo = findPedagogue(savedCellAddress, activeSheet);
@@ -1947,7 +1951,7 @@ function addPayment(savedCellAddress, activeSheet) {
 
   const parentName = findUniversal(CONSTANTS.SHEET_NAMES.CLIENTS, {"Имя": childName}, 'Имя родителя');
   const sheet = checkSheetExists(CONSTANTS.SHEET_NAMES.PAYMENTS);
-  const formattedDate = Utilities.formatDate(paymentDate, SPREADSHEET.getSpreadsheetTimeZone(), 'dd.MM.yy');
+  const formattedDate = formatDateSafe_(paymentDate, 'dd.MM.yy');
   sheet.appendRow([formattedDate, childName, parentName || '', amount]);
 
   logAndAlert('Оплата добавлена', 'Успех', `Добавлена оплата для "${childName}" на сумму ${amount} руб. от ${formattedDate}.`);
@@ -2653,7 +2657,7 @@ function sendShortMessageForRange(data, baseMessage) {
 function sendWhatsAppRemindAttendanceDate(data) {
   const activeSheet = SPREADSHEET.getActiveSheet();
   const childrenData = data.childrenRange.getValues();
-  const formattedDate = Utilities.formatDate(data.currentDate, Session.getScriptTimeZone(), 'dd.MM.yyyy');
+  const formattedDate = formatDateSafe_(data.currentDate, 'dd.MM.yyyy');
   
   // Используем Set для отслеживания уникальных детей
   const uniqueChildren = new Set();
@@ -3364,7 +3368,7 @@ function formatReportAsTable(report) {
   const rows = [];
   
   for (const record of records) {
-    const dateStr = Utilities.formatDate(record.date, Session.getScriptTimeZone(), 'dd.MM.yyyy');
+    const dateStr = formatDateSafe_(record.date, 'dd.MM.yyyy');
     const service = record.service;
     
     let amountDisplay;
@@ -3456,7 +3460,7 @@ function formatReportAsCSV(report) {
   
   // Создаем строки данных (без итоговой строки)
   const data = records.map(record => {
-    const dateStr = Utilities.formatDate(record.date, Session.getScriptTimeZone(), 'dd.MM.yyyy');
+    const dateStr = formatDateSafe_(record.date, 'dd.MM.yyyy');
     const service = record.service;
     
     // Для CSV используем числовые значения с правильным знаком
@@ -3962,7 +3966,7 @@ function findChildScheduleForWeek(savedCellAddress) {
       
       if (!rawDateStr) continue;
 
-      const dateObj = normalizeDate_(rawDateValue);
+      const dateObj = toDateAny_(rawDateValue);
       if (!dateObj) continue;
 
       // Определяем день недели
@@ -4024,8 +4028,8 @@ function processSalaryReport() {
   const dFromRaw = sheet.getRange('A2').getValue();
   const dToRaw   = sheet.getRange('B2').getValue();
 
-  const dateFrom = normalizeDate_(dFromRaw); // ваша функция уже есть
-  const dateTo   = normalizeDate_(dToRaw);
+  const dateFrom = toDateAny_(dFromRaw); // ваша функция уже есть
+  const dateTo   = toDateAny_(dToRaw);
 
   // Телефон сотрудника из "Сотрудники"
   const empPhone = findUniversal(CONSTANTS.SHEET_NAMES.STAFF, { 'Имя': empName }, 'Телефон');
@@ -4068,7 +4072,7 @@ function generateSalaryReport_(empName, dateFrom, dateTo) {
 
     if (String(who || '').trim() !== empName) continue;
 
-    // дата в "Посещения" обычно строкой dd.MM.yy; приводим к Date через normalizeDate_
+    // дата в "Посещения" обычно строкой dd.MM.yy; приводим к Date
     const d = toDateAny_(rowDate);
     if (!d) continue;
 
@@ -4079,7 +4083,7 @@ function generateSalaryReport_(empName, dateFrom, dateTo) {
     let salaryNum = (typeof salary === 'number') ? salary : parseNumber(String(salary || ''));
     if (!isFinite(salaryNum)) salaryNum = 0; // важно: пропуски/отмены часто идут с 0 — их НЕ убираем
 
-    const dateStr = Utilities.formatDate(d, SPREADSHEET.getSpreadsheetTimeZone(), 'dd.MM.yyyy');
+    const dateStr = formatDateSafe_(d, 'dd.MM.yyyy');
 
     rows.push([
       dateStr,
@@ -4367,7 +4371,7 @@ function showTasksForChildDate(savedCellAddress, activeSheet) {
       return;
     }
     
-    const dateStr = Utilities.formatDate(dateObj, SPREADSHEET.getSpreadsheetTimeZone(), "dd.MM.yyyy");
+    const dateStr = formatDateSafe_(dateObj, "dd.MM.yyyy");
     const dayOfWeek = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'][dateObj.getDay()];
     
     // Получаем диапазон с детьми и их значения
@@ -6134,7 +6138,7 @@ function getPedagogueWeekSchedule(pedagogueName) {
       const rawDateValue = (c + 1 < lastCol) ? allData[r][c + 1] : null;
       if (!rawDateValue) continue;
 
-      const dateObj = normalizeDate_(rawDateValue);
+      const dateObj = toDateAny_(rawDateValue);
       if (!dateObj) continue;
 
       // Определяем день недели
@@ -7438,7 +7442,7 @@ function getScheduleArchiveName_(ss) {
 
   const minDate = new Date(Math.min(...dates));
   const maxDate = new Date(Math.max(...dates));
-  const formatDate = (d) => Utilities.formatDate(d, Session.getScriptTimeZone(), "dd.MM.yy");
+  const formatDate = (d) => formatDateSafe_(d, 'dd.MM.yy');
   return `${formatDate(minDate)}-${formatDate(maxDate)}`;
 }
 
@@ -7494,16 +7498,15 @@ function getScheduleWeekRange_(ss = SPREADSHEET, sheetName) {
  */
 function isCurrentSchedulePreviousWeekOfSource_(ss) {
   const cur = getScheduleWeekRange_(ss, CONSTANTS.SHEET_NAMES.SCHEDULE);
-
   const sourceSS = SpreadsheetApp.openById(SCHEDULE_FILE_ID);
   const src = getScheduleWeekRange_(sourceSS, CONSTANTS.SHEET_NAMES.SCHEDULE);
 
-  const fmt = (d) => Utilities.formatDate(d, Session.getScriptTimeZone(), 'dd.MM.yy');
-  const curStr = `${fmt(cur.minDate)}–${fmt(cur.maxDate)}`;
-  const srcStr = `${fmt(src.minDate)}–${fmt(src.maxDate)}`;
+  const fmt = (d) => formatDateSafe_(d, 'dd.MM.yy');
+  const curStr = `${fmt(cur.start)}–${fmt(cur.end)}`;
+  const srcStr = `${fmt(src.start)}–${fmt(src.end)}`;
 
   const dayMs = 24 * 60 * 60 * 1000;
-  const diffDays = Math.round((src.minDate.getTime() - cur.maxDate.getTime()) / dayMs);
+  const diffDays = Math.round((src.start.getTime() - cur.end.getTime()) / dayMs);
 
   // Условие "предыдущая неделя":
   //  - текущая заканчивается раньше, чем начинается внешняя
@@ -7595,14 +7598,13 @@ function calculateWeeklyStats() {
       periodSource = 'по календарю (текущая неделя, fallback)';
     }
 
-    const tz = Session.getScriptTimeZone();
-    const startStr = Utilities.formatDate(new Date(week.start.getTime()), tz, 'dd.MM.yy');
-    const endStr   = Utilities.formatDate(new Date(week.end.getTime()),   tz, 'dd.MM.yy');
+    const startStr = formatDateSafe_(week.start, 'dd.MM.yy');
+    const endStr   = formatDateSafe_(week.end,   'dd.MM.yy');
 
     Logger.log(`Статистика недели: ${startStr} — ${endStr} (${periodSource})`);
 
     // ===== Посещения =====
-    const visits = { total: 0, paid: 0, free: 0, amount: 0, errors: [], freeItems: [] };
+    const visits = { total: 0, paid: 0, free: 0, amount: 0, salary: 0, errors: [], freeItems: [] };
     try {
       const sh = SPREADSHEET.getSheetByName(CONSTANTS.SHEET_NAMES.ATTENDANCE);
       if (sh) {
@@ -7611,6 +7613,7 @@ function calculateWeeklyStats() {
         visits.paid   = r.paid;
         visits.free   = r.free;
         visits.amount = r.amount;
+        visits.salary = r.salary;
         visits.freeItems = r.freeItems;
       } else {
         visits.errors.push('лист «Посещения» не найден');
@@ -7647,6 +7650,8 @@ function calculateWeeklyStats() {
     lines.push(`  Занятий со стоимостью > 0: ${visits.paid}`);
     lines.push(`  Без стоимости (0 руб.): ${visits.free}`);
     lines.push(`  Стоимость оказанных услуг: ${fmtMoney_(visits.amount)}`);
+    lines.push(`  ЗП сотрудникам: ${fmtMoney_(visits.salary)}`);
+    lines.push(`  Выручка (услуги − ЗП): ${fmtMoney_(visits.amount - visits.salary)}`);
 
     if (visits.freeItems.length) {
       lines.push('');
@@ -7712,7 +7717,7 @@ function getLastWeekRange_(weeksAgo) {
 function scanSheetForWeek_(sh, start, end, kind) {
   const lastRow = sh.getLastRow();
   if (lastRow < 2) {
-    return { total: 0, paid: 0, free: 0, amount: 0, freeItems: [] };
+    return { total: 0, paid: 0, free: 0, amount: 0, salary: 0, freeItems: [] };
   }
   const lastCol = sh.getLastColumn();
   const hdrRow = findHeaderRowStats_(sh, lastCol);
@@ -7723,14 +7728,16 @@ function scanSheetForWeek_(sh, start, end, kind) {
   const idxChild = hdr.findIndex(h => h === 'ребенок' || h === 'ребёнок' || h === 'имя' || h.indexOf('ребенок') !== -1);
   const idxAmt   = hdr.findIndex(h => h.indexOf('сумм') !== -1 || h.indexOf('стоимост') !== -1);
   const idxSvc   = hdr.findIndex(h => h.indexOf('услуг') !== -1);
+  const idxSalary   = hdr.findIndex(h => h.indexOf('начислено') !== -1);
+  const idxChildren = hdr.findIndex(h => h.indexOf('детей') !== -1 || h.indexOf('групп') !== -1);
 
   const dataStart = hdrRow + 1;
   if (lastRow < dataStart) {
-    return { total: 0, paid: 0, free: 0, amount: 0, freeItems: [] };
+    return { total: 0, paid: 0, free: 0, amount: 0, salary: 0, freeItems: [] };
   }
   const data = sh.getRange(dataStart, 1, lastRow - dataStart + 1, lastCol).getValues();
 
-  let total = 0, paid = 0, free = 0, amount = 0;
+  let total = 0, paid = 0, free = 0, amount = 0, salary = 0;
   const freeItems = [];
   const sMs = start.getTime();
   const eMs = end.getTime();
@@ -7756,15 +7763,24 @@ function scanSheetForWeek_(sh, start, end, kind) {
       } else {
         free++;
         freeItems.push({
-          date: Utilities.formatDate(new Date(dt.getTime()), Session.getScriptTimeZone(), 'dd.MM.yy'),
+          date: formatDateSafe_(dt, 'dd.MM.yy'),
           child: String(row[idxChild] || '').trim() || '—',
           service: idxSvc >= 0 ? String(row[idxSvc] || '').trim() : ''
         });
       }
+
+      // ЗП: сумма по столбцу «Начислено», умноженная на число детей в группе
+      if (idxSalary >= 0) {
+        const sal = Number(String(row[idxSalary]).replace(/[^0-9.,\-]/g, '').replace(',', '.')) || 0;
+        const children = idxChildren >= 0
+          ? (Number(String(row[idxChildren]).replace(/[^0-9]/g, '')) || 1)
+          : 1;
+        if (sal > 0) salary += sal * children;
+      }
     }
   }
 
-  return { total, paid, free, amount, freeItems };
+  return { total, paid, free, amount, salary, freeItems };
 }
 
 function findHeaderRowStats_(sh, lastCol) {
