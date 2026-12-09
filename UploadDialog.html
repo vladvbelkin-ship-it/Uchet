@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<style>
+  body { font-family: Arial, sans-serif; font-size: 13px; padding: 12px; color: #222; }
+  h2 { margin: 0 0 12px; font-size: 16px; }
+  .row { margin-bottom: 10px; }
+  input[type=file] { padding: 8px; border: 1px solid #ccc; border-radius: 4px; width: 100%; box-sizing: border-box; }
+  button { padding: 9px 18px; background: #1a73e8; color: #fff; border: 0; border-radius: 4px;
+           cursor: pointer; font-size: 14px; }
+  button:disabled { background: #999; cursor: default; }
+  #status { margin: 10px 0; color: #555; }
+  #status.error { color: #c5221f; }
+  #result { margin-top: 12px; }
+  table { border-collapse: collapse; width: 100%; margin: 6px 0 14px; }
+  th, td { border: 1px solid #ddd; padding: 6px 8px; text-align: left; font-size: 12px; vertical-align: top; }
+  th { background: #f3f6fc; font-weight: 600; }
+  h3 { margin: 16px 0 6px; font-size: 14px; color: #1a4fba; }
+  details { margin: 8px 0; }
+  summary { cursor: pointer; color: #1a73e8; font-weight: 600; }
+  pre { background: #f5f5f5; padding: 10px; border-radius: 4px; overflow: auto;
+        max-height: 200px; white-space: pre-wrap; word-break: break-word; }
+  .err   { background: #fce8e6; color: #c5221f; padding: 10px; border-radius: 4px; }
+  .summary { background: #f3f6fc; padding: 8px 10px; border-radius: 4px; margin-bottom: 8px; }
+  .counters { display: flex; gap: 12px; flex-wrap: wrap; background: #fafafa; }
+  .cnt { padding: 4px 8px; background: #fff; border-radius: 4px; border: 1px solid #e0e0e0; font-size: 12px; }
+  .cnt.t1 { border-color: #34a853; } .cnt.t2 { border-color: #1a73e8; }
+  .cnt.t3 { border-color: #f9ab00; } .cnt.warn { border-color: #ea8600; }
+  .cnt.muted { color: #888; }
+</style>
+</head>
+<body>
+  <h2>Сверка платежа по выписке</h2>
+  <div class="row">
+    <input type="file" id="file" accept=".pdf,image/jpeg,image/png">
+  </div>
+  <div class="row">
+    <button id="btn" onclick="upload()">Проверить</button>
+  </div>
+  <div id="status"></div>
+  <div id="result"></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script>
+    if (window.pdfjsLib) {
+      pdfjsLib.GlobalWorkerOptions.workerSrc =
+        'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    }
+
+    // Извлекает текст из PDF, группируя элементы по Y (строки) и X (порядок в строке).
+    // Возвращает null, если PDF.js недоступен или это не текстовый PDF.
+    async function tryExtractPdfText(file) {
+      if (!window.pdfjsLib) return null;
+      if (!file.name.toLowerCase().endsWith('.pdf')) return null;
+      if (file.size > 20 * 1024 * 1024) return null;
+
+      try {
+        const buffer = await file.arrayBuffer();
+        const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+        if (pdf.numPages > 40) return null;
+
+        const pagesText = [];
+        for (let i = 1; i <= pdf.numPages; i++) {
+          const page = await pdf.getPage(i);
+          const content = await page.getTextContent();
+
+          const items = content.items
+            .filter(it => it.str && it.str.trim())
+            .map(it => ({ y: it.transform[5], x: it.transform[4], text: it.str }))
+            .sort((a, b) => b.y - a.y || a.x - b.x);
+
+          const Y_THRESHOLD = 4;
+          const lines = [];
+          let currentY = null;
+          let currentLine = [];
+
+          for (const item of items) {
+            if (currentY === null || Math.abs(item.y - currentY) <= Y_THRESHOLD) {
+              currentLine.push(item);
+              if (currentY === null) currentY = item.y;
+            } else {
+              lines.push(currentLine.sort((a, b) => a.x - b.x).map(x => x.text).join(' '));
+              currentLine = [item];
+              currentY = item.y;
+            }
+          }
+          if (currentLine.length) {
+            lines.push(currentLine.sort((a, b) => a.x - b.x).map(x => x.text).join(' '));
+          }
+
+          pagesText.push(lines.join('\n'));
+        }
+
+        const fullText = pagesText.join('\n\n').trim();
+        // Требуем минимум осмысленного текста — иначе это скан
+        return fullText.length > 200 ? fullText : null;
+      } catch (e) {
+        console.warn('PDF.js extraction failed:', e);
+        return null;
+      }
+    }
+
+    function toBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Не удалось прочитать файл'));
+        reader.onload = e => resolve(String(e.target.result).split(',')[1]);
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function upload() {
+      const input = document.getElementById('file');
+      const f = input.files && input.files[0];
+      const status = document.getElementById('status');
+      const result = document.getElementById('result');
+      const btn = document.getElementById('btn');
+
+      result.innerHTML = '';
+      status.className = '';
+      if (!f) {
+        status.className = 'error';
+        status.textContent = 'Выберите файл.';
+        return;
+      }
+      if (f.size > 20 * 1024 * 1024) {
+        status.className = 'error';
+        status.textContent = 'Файл больше 20 МБ.';
+        return;
+      }
+
+      btn.disabled = true;
+
+      try {
+        // Шаг 1: PDF? пробуем извлечь текст напрямую
+        if (f.name.toLowerCase().endsWith('.pdf')) {
+          status.textContent = 'Читаю текст из PDF…';
+          const pdfText = await tryExtractPdfText(f);
+          if (pdfText) {
+            status.textContent = 'Текст извлечён (' + pdfText.length + ' символов), анализирую…';
+            await sendPreExtracted(pdfText, f.name);
+            return;
+          }
+          status.textContent = 'PDF.js не смог — переключаюсь на OCR…';
+        } else {
+          status.textContent = 'Отправляю на OCR…';
+        }
+
+        // Шаг 2: OCR через Drive
+        const base64 = await toBase64(f);
+        await sendFile(base64, f.name, f.type || '');
+      } catch (err) {
+        status.className = 'error';
+        status.textContent = 'Ошибка: ' + (err && err.message ? err.message : err);
+        btn.disabled = false;
+      }
+    }
+
+    function sendPreExtracted(text, filename) {
+      return new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(function(html) {
+            document.getElementById('status').textContent = '';
+            document.getElementById('result').innerHTML = html;
+            document.getElementById('btn').disabled = false;
+            resolve();
+          })
+          .withFailureHandler(function(err) {
+            document.getElementById('status').className = 'error';
+            document.getElementById('status').textContent = 'Ошибка: ' + (err && err.message ? err.message : err);
+            document.getElementById('btn').disabled = false;
+            reject(err);
+          })
+          .processExtractedText(text, filename);
+      });
+    }
+
+    function sendFile(base64, filename, mimeType) {
+      return new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(function(html) {
+            document.getElementById('status').textContent = '';
+            document.getElementById('result').innerHTML = html;
+            document.getElementById('btn').disabled = false;
+            resolve();
+          })
+          .withFailureHandler(function(err) {
+            document.getElementById('status').className = 'error';
+            document.getElementById('status').textContent = 'Ошибка: ' + (err && err.message ? err.message : err);
+            document.getElementById('btn').disabled = false;
+            reject(err);
+          })
+          .processUploadedFile(base64, filename, mimeType);
+      });
+    }
+  </script>
+</body>
+</html>
